@@ -48,7 +48,7 @@ const LiveOutputText = ({ item }: { item: Machine }) => {
             };
 
             updateCount(); // Run immediately on load
-            interval = setInterval(updateCount, 1000); // Update UI every second for smoothness
+            interval = setInterval(updateCount, 2000); // Throttled to 2s for stability
         } else {
             // If idle, just show the last saved total_output from PostgreSQL
             setCount(item.total_output || 0);

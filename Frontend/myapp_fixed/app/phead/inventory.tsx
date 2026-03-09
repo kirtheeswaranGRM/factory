@@ -72,6 +72,8 @@ export default function InventoryScreen() {
         });
     };
 
+
+
     // CSV Export
     const exportToCSV = async () => {
         if (data.length === 0) return Alert.alert("No Data", "Nothing to export.");
@@ -82,8 +84,8 @@ export default function InventoryScreen() {
             data.forEach(item => {
                 csvString += `${item.id},${item.display_name},${item.stock_qty},${item.unit || 'KG'}\n`;
             });
-            const fileUri = FileSystem.documentDirectory + `${activeTab}_Inventory.csv`;
-            await FileSystem.writeAsStringAsync(fileUri, csvString, { encoding: FileSystem.EncodingType.UTF8 });
+            const fileUri = (FileSystem as any).documentDirectory + `${activeTab}_Inventory.csv`;
+            await FileSystem.writeAsStringAsync(fileUri, csvString, { encoding: (FileSystem as any).EncodingType.UTF8 });
             await Sharing.shareAsync(fileUri);
         } catch (error) {
             Alert.alert("Error", "Failed to export CSV");

@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
 import {
     ActivityIndicator,
@@ -5,12 +6,12 @@ import {
     Modal,
     ScrollView,
     StyleSheet,
-    Switch,
     Text,
     TextInput,
     TouchableOpacity,
     View
 } from 'react-native';
+import { sendProductionSms } from '../services/smsService';
 
 interface HourlyReportProps {
     visible: boolean;
@@ -18,16 +19,20 @@ interface HourlyReportProps {
     machineData: any;
     currentTotalCount: number;  
     lastReportCount: number;    
+    intervalProduction: number;
     serverUrl: string;
     onSuccess: (newCount: number) => void; 
+    operatorId: string | null;
+    hourRange: string;
 }
 
 export default function HourlyReportModal({
-    visible, onClose, machineData, currentTotalCount, lastReportCount, serverUrl, onSuccess 
+    visible, onClose, machineData, currentTotalCount, lastReportCount, intervalProduction, serverUrl, onSuccess,
+    operatorId, hourRange
 }: HourlyReportProps) {
 
-    const [intervalProduction, setIntervalProduction] = useState(0);
     const [frozenTotal, setFrozenTotal] = useState(0);
+    const [frozenInterval, setFrozenInterval] = useState(0);
     
     const [chillerOk, setChillerOk] = useState(false);
     const [compressorOk, setCompressorOk] = useState(false);
@@ -38,14 +43,8 @@ export default function HourlyReportModal({
 
     useEffect(() => {
         if (visible) {
-            const current = Number(currentTotalCount) || 0;
-            const startOfWindow = Number(lastReportCount) || 0;
-            
-            // Calculate exactly what was made since the last 2-minute trigger
-            const delta = current - startOfWindow;
-
-            setIntervalProduction(delta >= 0 ? delta : 0);
-            setFrozenTotal(current);
+            setFrozenTotal(Number(currentTotalCount) || 0);
+            setFrozenInterval(Number(intervalProduction) || 0);
         } else {
             // Reset fields for the next interval
             setChillerOk(false);
@@ -54,16 +53,35 @@ export default function HourlyReportModal({
             setMachineOk(false);
             setRemarks('');
         }
-    }, [visible, currentTotalCount, lastReportCount]); 
+    }, [visible, currentTotalCount, intervalProduction]); 
+
+    const handleSmsNotify = async () => {
+        const dateStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+        const machineName = machineData.machine_name || machineData.name || `Unit ${machineData.id}`;
+        
+        const message = `PRODUCTION CYCLE UPDATE:
+Date: ${dateStr}
+Time: ${hourRange}
+Machine: ${machineName}
+Current Total: ${frozenTotal}
+This Cycle: ${frozenInterval}
+Shift: ${machineData.shift || 'N/A'}
+Status: Cycle Complete (Operator update)`;
+
+        await sendProductionSms(message);
+    };
 
     const handleUpdate = async () => {
         setIsSubmitting(true);
         
         const payload = {
-            machine_id: Array.isArray(machineData.id) ? machineData.id[0] : machineData.id,
+            machine_id: machineData.id,
             machine_name: machineData.name,
+            shift: machineData.shift,
+            operator_id: operatorId,
+            hour_range: hourRange,
             total_output: frozenTotal, 
-            hourly_output: intervalProduction, 
+            hourly_output: frozenInterval, 
             chiller_check: chillerOk,
             compressor_check: compressorOk,
             mould_check: mouldOk,
@@ -80,12 +98,11 @@ export default function HourlyReportModal({
             });
 
             if (response.ok) {
-                Alert.alert("Success", "Report stored in Hourly Logs.");
-                // Passing frozenTotal back to MachineDetail to reset the 'lastReportCount'
+                Alert.alert("Success", "Successfully stored in hourly logs");
                 onSuccess(frozenTotal); 
-                onClose();
+                onClose(); // Close the modal on success
             } else {
-                Alert.alert("Error", "PostgreSQL rejection.");
+                Alert.alert("Error", "Could not save hourly report.");
             }
         } catch (error) {
             Alert.alert("Error", "Server connection failed.");
@@ -95,25 +112,35 @@ export default function HourlyReportModal({
     };
 
     return (
-        <Modal visible={visible} animationType="fade" transparent>
+        <Modal 
+            visible={visible} 
+            animationType="fade" 
+            transparent 
+            onRequestClose={() => {}} // Prevent back button dismissal
+        >
             <View style={styles.overlay}>
                 <View style={styles.container}>
-                    <Text style={styles.headerText}>INTERVAL PRODUCTION REPORT</Text>
+                    <Text style={styles.headerText}>HOURLY PRODUCTION REPORT</Text>
+                    
+                    <View style={styles.timeInfoBox}>
+                        <Text style={styles.dateLabel}>{new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</Text>
+                        <Text style={styles.hourRangeLabel}>{hourRange}</Text>
+                    </View>
 
                     <ScrollView showsVerticalScrollIndicator={false}>
                         
                         <View style={styles.reportBox}>
-                            <Text style={styles.label}>PRODUCTION IN THIS INTERVAL</Text>
-                            <Text style={styles.bigValue}>{intervalProduction} Units</Text>
-                            <Text style={styles.subLabel}>Current Total: {frozenTotal}</Text>
+                            <Text style={styles.label}>UNITS IN THIS HOUR</Text>
+                            <Text style={styles.bigValue}>{frozenInterval}</Text>
+                            <Text style={styles.subLabel}>Current Total Production: {frozenTotal}</Text>
                         </View>
 
-                        <Text style={styles.sectionLabel}>MACHINE STATUS</Text>
+                        <Text style={styles.sectionLabel}>MACHINE & EQUIPMENT CHECKS</Text>
                         <View style={styles.checkGrid}>
-                            <CheckItem label="Chiller" val={chillerOk} set={setChillerOk} />
-                            <CheckItem label="Compressor" val={compressorOk} set={setCompressorOk} />
-                            <CheckItem label="Mould" val={mouldOk} set={setMouldOk} />
-                            <CheckItem label="Machine" val={machineOk} set={setMachineOk} />
+                            <CheckItem label="Chiller OK" val={chillerOk} set={setChillerOk} />
+                            <CheckItem label="Compressor OK" val={compressorOk} set={setCompressorOk} />
+                            <CheckItem label="Mould OK" val={mouldOk} set={setMouldOk} />
+                            <CheckItem label="Machine OK" val={machineOk} set={setMachineOk} />
                         </View>
 
                         <Text style={styles.sectionLabel}>REMARKS</Text>
@@ -126,6 +153,13 @@ export default function HourlyReportModal({
                             placeholderTextColor="#475569" 
                         />
                     </ScrollView>
+
+                    <View style={styles.smsActionBox}>
+                        <TouchableOpacity style={styles.smsBtn} onPress={handleSmsNotify}>
+                            <Ionicons name="chatbox-ellipses" size={20} color="#3B82F6" />
+                            <Text style={styles.smsBtnText}>OPEN SMS TO NOTIFY (OPERATOR/PHEAD/SALES/ADMIN)</Text>
+                        </TouchableOpacity>
+                    </View>
 
                     <View style={styles.btnRow}>
                         <TouchableOpacity style={styles.cancelBtn} onPress={onClose}>
@@ -140,7 +174,7 @@ export default function HourlyReportModal({
                             {isSubmitting ? (
                                 <ActivityIndicator color="white" />
                             ) : (
-                                <Text style={styles.btnText}>SUBMIT REPORT</Text>
+                                <Text style={styles.btnText}>SUBMIT HOUR REPORT</Text>
                             )}
                         </TouchableOpacity>
                     </View>
@@ -152,20 +186,22 @@ export default function HourlyReportModal({
 
 const CheckItem = ({ label, val, set }: any) => (
     <TouchableOpacity style={styles.checkItem} onPress={() => set(!val)}>
-        <Text style={styles.checkText}>{label}</Text>
-        <Switch 
-            value={val} 
-            onValueChange={set} 
-            trackColor={{ false: "#334155", true: "#10B981" }} 
-            thumbColor="#fff"
+        <Ionicons 
+            name={val ? "checkbox" : "square-outline"} 
+            size={24} 
+            color={val ? "#10B981" : "#94A3B8"} 
         />
+        <Text style={[styles.checkText, { marginLeft: 8 }]}>{label}</Text>
     </TouchableOpacity>
 );
 
 const styles = StyleSheet.create({
     overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.9)', justifyContent: 'center', alignItems: 'center' },
     container: { backgroundColor: '#1E293B', width: '90%', borderRadius: 20, padding: 20, maxHeight: '80%' },
-    headerText: { color: '#3B82F6', fontSize: 16, fontWeight: 'bold', textAlign: 'center', marginBottom: 20 },
+    headerText: { color: '#3B82F6', fontSize: 16, fontWeight: 'bold', textAlign: 'center', marginBottom: 10 },
+    timeInfoBox: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 15, marginBottom: 20 },
+    dateLabel: { color: '#94A3B8', fontSize: 14, fontWeight: 'bold' },
+    hourRangeLabel: { color: 'white', backgroundColor: '#334155', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 5, fontSize: 14, fontWeight: 'bold' },
     reportBox: { backgroundColor: '#0F172A', padding: 20, borderRadius: 15, alignItems: 'center', borderWidth: 2, borderColor: '#10B981', marginBottom: 20 },
     label: { color: '#10B981', fontSize: 12, fontWeight: 'bold' },
     bigValue: { color: 'white', fontSize: 42, fontWeight: 'bold', marginVertical: 5 },
@@ -175,7 +211,10 @@ const styles = StyleSheet.create({
     checkGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
     checkItem: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#0F172A', padding: 10, borderRadius: 10, width: '48%', marginBottom: 10 },
     checkText: { color: '#94A3B8', fontSize: 12, flex: 1 },
-    btnRow: { flexDirection: 'row', marginTop: 20 },
+    btnRow: { flexDirection: 'row', marginTop: 15 },
+    smsActionBox: { marginBottom: 10, marginTop: 15 },
+    smsBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#0F172A', padding: 12, borderRadius: 12, borderWidth: 1, borderColor: '#3B82F6', gap: 10 },
+    smsBtnText: { color: '#3B82F6', fontSize: 10, fontWeight: 'bold' },
     cancelBtn: { flex: 1, padding: 15, alignItems: 'center', backgroundColor: '#334155', borderRadius: 10, marginRight: 5 },
     submitBtn: { flex: 2, padding: 15, alignItems: 'center', backgroundColor: '#3B82F6', borderRadius: 10, marginLeft: 5 },
     btnText: { color: 'white', fontWeight: 'bold' }

@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Picker } from '@react-native-picker/picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useEffect, useRef, useState, useCallback } from 'react';
@@ -59,7 +60,18 @@ export default function MachineDetail() {
     const [showStopModal, setShowStopModal] = useState(false);
     const [showReport, setShowReport] = useState(false);
     const [showHourlyModal, setShowHourlyModal] = useState(false);
+    const [nextHourRange, setNextHourRange] = useState('');
+    const [frozenCurrentCount, setFrozenCurrentCount] = useState(0);
+    const [frozenLastCount, setFrozenLastCount] = useState(0);
+    const [frozenIntervalCount, setFrozenIntervalCount] = useState(0);
+    const [intervalProductionCount, setIntervalProductionCount] = useState(0);
     const [typedReason, setTypedReason] = useState('');
+
+    const [operatorId, setOperatorId] = useState<string | null>(null);
+    const totalRunningSeconds = useRef(0);
+    const uptimeAtResume = useRef(0);
+    const lastReportHourIndex = useRef(0); // Which hour we last logged (1, 2, 3...)
+    const currentSlotWallStartTime = useRef<string>(new Date().toISOString());
 
     const isDataLoaded = useRef(false);
     const lastReportTimestamp = useRef(Date.now());
@@ -68,6 +80,15 @@ export default function MachineDetail() {
     
     const isPausing = useRef(false);
     const isUpdatingManually = useRef(false);
+
+    const formatTimeLocal = (d: Date) => {
+        let h = d.getHours();
+        let m = d.getMinutes();
+        const ampm = h >= 12 ? 'PM' : 'AM';
+        h = h % 12 || 12;
+        const mm = m < 10 ? `0${m}` : m;
+        return `${h}:${mm}${ampm}`;
+    };
 
     // FETCH INVENTORY (Including Products)
     useEffect(() => {
@@ -105,6 +126,12 @@ export default function MachineDetail() {
         if (isUpdatingManually.current) return;
 
         try {
+            // Load user data once
+            if (!operatorId) {
+                const uid = await AsyncStorage.getItem('user_id');
+                if (uid) setOperatorId(uid);
+            }
+
             const res = await fetchWithTimeout(`${SERVER_URL}/machines`, {}, 5000);
             const allMachines = await res.json();
             const data = allMachines.find((m: any) => m.id.toString() === id?.toString());
@@ -115,15 +142,38 @@ export default function MachineDetail() {
                 const cav = parseInt(data.cavity) || 1;
 
                 setMachineStatus(dbStatus);
-                lastReportCount.current = parseInt(data.hourly_units) || 0;
+                
+                // Protect interval baseline while running - only sync if idle or first load
+                if (!isRunning || !isDataLoaded.current) {
+                    lastReportCount.current = parseInt(data.hourly_units) || 0;
+                }
+                
                 setMachineSessionStart(data.session_start_time || null);
 
                 const savedAccumulated = parseInt(data.accumulated_output) || 0;
 
+                // Sync production seconds based on session start time for correct hourly reporting
+                const sStartTime = data.session_start_time ? new Date(data.session_start_time).getTime() : 0;
+                const elapsedTotal = sStartTime ? Math.floor((new Date().getTime() - sStartTime) / 1000) : 0;
+                
+                // Only sync if not currently running to avoid interfering with the local 1s counter
+                if (!isRunning || !isDataLoaded.current) {
+                    totalRunningSeconds.current = elapsedTotal;
+                    uptimeAtResume.current = elapsedTotal;
+                }
+                
+                if (!isDataLoaded.current) {
+                    lastReportHourIndex.current = Math.floor(elapsedTotal / 60); // Testing: 60 sec interval
+                    const sTimeStart = data.session_start_time ? new Date(data.session_start_time).getTime() : new Date().getTime();
+                    const slotStartTimeMs = sTimeStart + (lastReportHourIndex.current * 60 * 1000);
+                    currentSlotWallStartTime.current = new Date(slotStartTimeMs).toISOString();
+                    lastReportTimestamp.current = slotStartTimeMs;
+                }
+
                 if (dbStatus === 'running') {
                     isPausing.current = false; 
                     const sTime = data.resume_time || data.start_time;
-                    if (sTime) {
+                    if (sTime && (!isRunning || !isDataLoaded.current)) {
                         const start = new Date(sTime).getTime();
                         const now = new Date().getTime();
                         const diffSeconds = Math.floor((now - start) / 1000);
@@ -168,39 +218,83 @@ export default function MachineDetail() {
             }
         } catch (e) { console.log("Load state failed", e); }
         finally { setLoading(false); }
-    }, [id]);
+    }, [id, isRunning, machineStatus, machineSessionStart, operatorId]);
 
     useEffect(() => { loadState(); }, [loadState]);
 
     useEffect(() => {
-        const watcher = setInterval(() => { loadState(); }, 3000);
+        const watcher = setInterval(() => { loadState(); }, 5000); // Throttled to 5s for better Android stability
         return () => clearInterval(watcher);
     }, [loadState]);
 
     useEffect(() => {
-        let intervalRef = setInterval(() => {
-            if (isPausing.current) return;
-            const now = new Date().getTime();
-
-            if (machineStatus === 'running' || machineStatus === 'paused' || machineStatus === 'power_cut') {
-                const msSinceLast = now - lastReportTimestamp.current;
-                if (msSinceLast >= 120000) { setShowHourlyModal(true); }
-            } else {
-                lastReportTimestamp.current = now;
+        // Background update every 10s to keep DB in sync without flooding
+        const dbUpdater = setInterval(() => {
+            if (isRunning && machineStatus === 'running' && !isPausing.current) {
+                updateDB(machineStatus, count);
             }
+        }, 10000);
+        return () => clearInterval(dbUpdater);
+    }, [isRunning, machineStatus, count]);
 
-            if (isRunning && machineStatus === 'running' && startTime) {
+    useEffect(() => {
+        // High-resolution timer (200ms) to ensure we capture the 60s mark precisely
+        let intervalRef = setInterval(() => {
+            const now = new Date().getTime();
+            let currentTotal = count; 
+
+            // 1. LIVE COUNT UPDATE (Only when running)
+            if (machineStatus === 'running' && isRunning && startTime && !isPausing.current) {
                 const start = new Date(startTime).getTime();
                 const elapsedMs = now - start;
-                const diffSeconds = Math.floor(elapsedMs / 1000);
+                
+                // Use Math.round instead of Math.floor for diffSeconds to be more forgiving 
+                // of tiny timer drifts (e.g. 59.9s -> 60s)
+                const diffSeconds = Math.round(elapsedMs / 1000);
                 const timing = parseInt(cycleTiming) || 1;
                 const cav = parseInt(cavity) || 1;
                 const sessionOutput = Math.floor(diffSeconds / timing) * cav;
-                setCount(baseCount.current + sessionOutput);
+                currentTotal = baseCount.current + sessionOutput; 
+                setCount(currentTotal);
+                
+                // Live Cycle Production (Difference from start of 60s window)
+                const currentCyclePieces = currentTotal - lastReportCount.current;
+                setIntervalProductionCount(currentCyclePieces >= 0 ? currentCyclePieces : 0);
+
+                totalRunningSeconds.current = uptimeAtResume.current + Math.floor(elapsedMs / 1000);
             }
-        }, 1000);
+
+            // 2. HOURLY POPUP TRIGGER (Runs if machine is NOT IDLE)
+            const isPowerPaused = machineStatus === 'power_cut' || machineStatus === 'paused';
+            if ((machineStatus === 'running' || isPowerPaused) && machineSessionStart) {
+                const msSinceLastReport = now - lastReportTimestamp.current;
+                
+                if (msSinceLastReport >= 60000) { 
+                    const producedInThisInterval = currentTotal - lastReportCount.current;
+                    
+                    if (!showHourlyModal) {
+                        const startOfSlot = new Date(lastReportTimestamp.current);
+                        const endOfSlot = new Date(lastReportTimestamp.current + 60000); 
+                        const rangeStr = `${formatTimeLocal(startOfSlot)} - ${formatTimeLocal(endOfSlot)}`;
+                        
+                        setNextHourRange(rangeStr);
+                        setFrozenCurrentCount(currentTotal);
+                        setFrozenLastCount(lastReportCount.current);
+                        setFrozenIntervalCount(producedInThisInterval);
+                        setShowHourlyModal(true);
+                        
+                        currentSlotWallStartTime.current = endOfSlot.toISOString();
+                    }
+
+                    lastReportCount.current = currentTotal;
+                    lastReportTimestamp.current += 60000; 
+                    setIntervalProductionCount(0); 
+                    lastReportHourIndex.current = Math.floor((lastReportTimestamp.current - new Date(machineSessionStart).getTime()) / 60000);
+                }
+            }
+        }, 200);
         return () => clearInterval(intervalRef);
-    }, [isRunning, startTime, cycleTiming, cavity, machineStatus]);
+    }, [isRunning, startTime, cycleTiming, cavity, machineStatus, showHourlyModal, count, machineSessionStart]);
 
     const updateDB = async (status: string, output: number, reason: string | null = null, sTime: string | null = null, forceSessionStart: string | null = null, forceResume: string | null = null) => {
         try {
@@ -209,7 +303,10 @@ export default function MachineDetail() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     status: status.toLowerCase(),
-                    accumulated_output: (status === 'idle' && output === 0) ? 0 : output,
+                    // accumulated_output is the pieces from PREVIOUS intervals. 
+                    // While running, we ONLY send baseCount.current. 
+                    // When idle/stopping, we send the final total if output is provided.
+                    accumulated_output: (status === 'running') ? baseCount.current : ((status === 'idle' && output === 0) ? 0 : output),
                     total_output: output,
                     stop_reason: reason || "",
                     start_time: (status === 'running') ? (sTime || startTime) : null,
@@ -258,7 +355,11 @@ export default function MachineDetail() {
         const isResume = machineStatus === 'paused' || machineStatus === 'power_cut';
 
         if (!isResume) {
-            setCount(0); baseCount.current = 0; lastReportCount.current = 0;
+            setCount(0); baseCount.current = 0; lastReportCount.current = 0; setIntervalProductionCount(0);
+            totalRunningSeconds.current = 0;
+            uptimeAtResume.current = 0;
+            lastReportHourIndex.current = 0;
+            currentSlotWallStartTime.current = isoNow;
             setMachineSessionStart(isoNow);
             setResumeTime(null);
             setStartTime(isoNow);
@@ -269,6 +370,7 @@ export default function MachineDetail() {
         } else {
             const frozenCount = count;
             baseCount.current = frozenCount;
+            uptimeAtResume.current = totalRunningSeconds.current;
             setStartTime(isoNow);
             setResumeTime(isoNow);
             setIsRunning(true);
@@ -318,7 +420,7 @@ export default function MachineDetail() {
             material_type_3: materialType3, material_qty_3: mQty3.toString() || "0",
             material_type_4: materialType4, material_qty_4: mQty4.toString() || "0",
             material_color: materialColor, color_qty: colorQty.toString() || "0",
-            mold_type: moldType, cavity, cycle_timing: parseInt(cycleTiming) || 0,
+            mold_type: moldType, cavity: parseInt(cavity) || 1, cycle_timing: parseInt(cycleTiming) || 0,
             total_output: count,
             stop_reason: typedReason, // mapped to stop_reason as per backend logic
             start_time: machineSessionStart,
@@ -338,7 +440,7 @@ export default function MachineDetail() {
                 setMaterialType4('None'); setMQty4('');
                 setMaterialColor('Natural'); setColorQty('');
                 setProductName('');
-                setCount(0); baseCount.current = 0; lastReportCount.current = 0;
+                setCount(0); baseCount.current = 0; lastReportCount.current = 0; setIntervalProductionCount(0);
                 setMachineSessionStart(null); setResumeTime(null); setStartTime(null); setStopTime(null);
                 setShowReport(false); isDataLoaded.current = false;
                 await updateDB('idle', 0, null, null, null, null);
@@ -372,15 +474,17 @@ export default function MachineDetail() {
                 visible={showHourlyModal}
                 onClose={() => setShowHourlyModal(false)}
                 serverUrl={SERVER_URL}
-                currentTotalCount={count - lastReportCount.current}
-                lastReportCount={lastReportCount.current}
-                onSuccess={() => {
-                    lastReportCount.current = count;
-                    lastReportTimestamp.current = Date.now();
+                currentTotalCount={frozenCurrentCount}
+                lastReportCount={frozenLastCount}
+                intervalProduction={frozenIntervalCount}
+                onSuccess={(newCount) => {
+                    // Update server state after a successful submit
                     updateDB(machineStatus, count);
                     setShowHourlyModal(false);
                 }}
                 machineData={{ id, name: `UNIT ${id}`, shift }}
+                operatorId={operatorId}
+                hourRange={nextHourRange}
             />
 
             <Modal animationType="fade" transparent={true} visible={showStopModal}>
@@ -469,9 +573,23 @@ export default function MachineDetail() {
                             const qtyValue = [mQty1, mQty2, mQty3, mQty4][num - 1];
                             const setQtyValue = [setMQty1, setMQty2, setMQty3, setMQty4][num - 1];
                             const isMNone = mValue === 'None';
+                            
+                            // Find current stock for the selected material
+                            const selectedMatObj = dbMaterials.find(m => m.material_name === mValue);
+                            const currentStock = selectedMatObj ? parseFloat(selectedMatObj.closing_stock || "0") : 0;
+
                             return (
                                 <View key={num}>
-                                    <Text style={styles.inputLabel}>MATERIAL {num} & QTY (KGS)</Text>
+                                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: 15 }}>
+                                        <Text style={[styles.inputLabel, { marginTop: 0 }]}>MATERIAL {num} & QTY (KGS)</Text>
+                                        {!isMNone && (
+                                            <View style={styles.stockBox}>
+                                                <Text style={[styles.stockValue, currentStock < 50 && { color: '#EF4444' }]}>
+                                                    STK: {currentStock}
+                                                </Text>
+                                            </View>
+                                        )}
+                                    </View>
                                     <View style={styles.row}>
                                         <View style={[styles.pickerBox, { flex: 2 }, showLiveView && styles.locked]}><Picker selectedValue={mValue} onValueChange={setMValue} enabled={!showLiveView} style={styles.picker}><Picker.Item label="None" value="None" />{dbMaterials.map((m) => <Picker.Item key={m.id} label={m.material_name} value={m.material_name} />)}</Picker></View>
                                         <TextInput style={[styles.input, { flex: 1, marginLeft: 10 }, (showLiveView || isMNone) && styles.locked]} value={isMNone ? '0' : qtyValue} onChangeText={setQtyValue} keyboardType="numeric" editable={!showLiveView && !isMNone} />
@@ -479,16 +597,36 @@ export default function MachineDetail() {
                                 </View>
                             );
                         })}
-                        <Text style={styles.inputLabel}>MATERIAL COLOR & QTY (KGS)</Text>
-                        <View style={styles.row}>
-                            <View style={[styles.pickerBox, { flex: 2 }, showLiveView && styles.locked]}>
-                                <Picker selectedValue={materialColor} onValueChange={setMaterialColor} enabled={!showLiveView} style={styles.picker}>
-                                    <Picker.Item label="Natural" value="Natural" />
-                                    {dbColors.map((c) => (<Picker.Item key={c.id} label={c.color_name} value={c.color_name} />))}
-                                </Picker>
-                            </View>
-                            <TextInput style={[styles.input, { flex: 1, marginLeft: 10 }, (showLiveView || materialColor === 'Natural') && styles.locked]} value={materialColor === 'Natural' ? '0' : colorQty} onChangeText={setColorQty} placeholder="Qty" placeholderTextColor="#475569" keyboardType="numeric" editable={!showLiveView && materialColor !== 'Natural'} />
-                        </View>
+                        {/* MATERIAL COLOR & QTY */}
+                        {(() => {
+                            const selectedColorObj = dbColors.find(c => c.color_name === materialColor);
+                            const currentStockCol = selectedColorObj ? parseFloat(selectedColorObj.stock_qty_kgs || "0") : 0;
+                            const isNatural = materialColor === 'Natural';
+                            
+                            return (
+                                <View>
+                                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: 15 }}>
+                                        <Text style={[styles.inputLabel, { marginTop: 0 }]}>MATERIAL COLOR & QTY (KGS)</Text>
+                                        {!isNatural && (
+                                            <View style={styles.stockBox}>
+                                                <Text style={[styles.stockValue, currentStockCol < 50 && { color: '#EF4444' }]}>
+                                                    STK: {currentStockCol}
+                                                </Text>
+                                            </View>
+                                        )}
+                                    </View>
+                                    <View style={styles.row}>
+                                        <View style={[styles.pickerBox, { flex: 2 }, showLiveView && styles.locked]}>
+                                            <Picker selectedValue={materialColor} onValueChange={setMaterialColor} enabled={!showLiveView} style={styles.picker}>
+                                                <Picker.Item label="Natural" value="Natural" />
+                                                {dbColors.map((c) => (<Picker.Item key={c.id} label={c.color_name} value={c.color_name} />))}
+                                            </Picker>
+                                        </View>
+                                        <TextInput style={[styles.input, { flex: 1, marginLeft: 10 }, (showLiveView || isNatural) && styles.locked]} value={isNatural ? '0' : colorQty} onChangeText={setColorQty} placeholder="Qty" placeholderTextColor="#475569" keyboardType="numeric" editable={!showLiveView && !isNatural} />
+                                    </View>
+                                </View>
+                            );
+                        })()}
                         <Text style={styles.inputLabel}>MOLD SELECTION</Text>
                         <View style={[styles.pickerBox, showLiveView && styles.locked]}>
                             <Picker selectedValue={moldType} onValueChange={(val) => { setMoldType(val); const selected = dbMolds.find(m => m.mold_name === val); if (selected && selected.cavity_options) { setCavity(selected.cavity_options.split(',')[0].trim()); } }} enabled={!showLiveView} style={styles.picker} >
@@ -505,7 +643,14 @@ export default function MachineDetail() {
                         <TextInput style={[styles.input, showLiveView && styles.locked]} value={cycleTiming} onChangeText={setCycleTiming} keyboardType="numeric" editable={!showLiveView} />
                     </View>
                     <View style={styles.counterCard}>
-                        <Text style={styles.counterLabel}>PRODUCTION OUTPUT</Text>
+                        <View style={{ alignItems: 'center', marginBottom: 20 }}>
+                            <Text style={[styles.counterLabel, { color: '#10B981' }]}>60S CYCLE PRODUCTION</Text>
+                            <Text style={[styles.counterValue, { color: '#10B981', fontSize: 48 }]}>{intervalProductionCount}</Text>
+                        </View>
+                        
+                        <View style={{ width: '100%', height: 1, backgroundColor: '#334155', marginVertical: 10 }} />
+
+                        <Text style={styles.counterLabel}>TOTAL PRODUCTION OUTPUT</Text>
                         <Text style={styles.counterValue}>{count}</Text>
                         <Text style={styles.rateLabel}>{isPowerPaused ? "COUNT FROZEN" : `RATE: ${cavity || '1'} PCS / ${cycleTiming || '0'} SEC`}</Text>
                     </View>
@@ -566,5 +711,7 @@ const styles = StyleSheet.create({
     modalBtnText: { color: 'white', fontWeight: 'bold' },
     approveBtn: { padding: 20, borderRadius: 20, marginTop: 20, alignItems: 'center', backgroundColor: '#10B981' },
     approveBtnText: { color: 'white', fontWeight: '900' },
-    divider: { height: 1, backgroundColor: '#334155', marginVertical: 10 }
+    divider: { height: 1, backgroundColor: '#334155', marginVertical: 10 },
+    stockBox: { backgroundColor: '#0F172A', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, borderWidth: 1, borderColor: '#334155', marginBottom: 2 },
+    stockValue: { fontSize: 10, fontWeight: '900', color: '#10B981' },
 });

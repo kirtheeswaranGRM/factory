@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import {
@@ -7,6 +8,7 @@ import {
 // Import your central API config
 import { SERVER_URL } from '../constants/ApiConfig';
 import { fetchWithTimeout } from '../utils/fetchTimeout';
+import { registerForPushNotificationsAsync, savePushToken } from '../services/pushNotificationService';
 
 export default function SecureFactoryPortal() {
   const router = useRouter();
@@ -20,7 +22,8 @@ export default function SecureFactoryPortal() {
     { id: 'PRODUCTION HEAD', label: 'Prod. Head' },
     { id: 'QUALITY', label: 'Quality' },
     { id: 'PACKING', label: 'Packing' },
-    { id: 'ADMIN', label: 'Admin' },
+    { id: 'SALES', label: 'Sales' },
+    { id: 'ACCOUNTS', label: 'Accounts' },
   ];
 
   const handleLogin = async () => {
@@ -47,7 +50,24 @@ export default function SecureFactoryPortal() {
       if (response.ok && data.success) {
         const userRole = data.user.role; 
 
-        // 2. SEPARATE DB LOGGING FOR HEADS
+        // Store user info for other screens to use (e.g., operator_id for hourly logs)
+        await AsyncStorage.setItem('user_id', String(data.user.id || ''));
+        await AsyncStorage.setItem('username', String(data.user.username || ''));
+        await AsyncStorage.setItem('user_role', userRole);
+        await AsyncStorage.setItem('user_dept', selectedDept);
+
+        // 2. PUSH NOTIFICATION REGISTRATION
+        try {
+          const token = await registerForPushNotificationsAsync();
+          if (token && data.user.id) {
+            await savePushToken(data.user.id, token);
+            console.log("✅ Push token saved for user:", data.user.id);
+          }
+        } catch (pushErr) {
+          console.error("Push Registration Error:", pushErr);
+        }
+
+        // 3. SEPARATE DB LOGGING FOR HEADS
         const headRoles = ['QUALITY', 'PACKING', 'PRODUCTION HEAD'];
         
         if (headRoles.includes(userRole)) {
@@ -70,9 +90,10 @@ export default function SecureFactoryPortal() {
         switch (userRole) {
           case 'PRODUCTION HEAD': router.replace('/phead'); break;
           case 'QUALITY': router.replace('/quality'); break;
-          case 'PACKING': router.replace('/packing'); break;
-          case 'ADMIN': router.replace('/admin'); break;
+          case 'PACKING': router.replace('/machineries'); break; 
           case 'OPERATOR': router.replace('/machineries'); break;
+          case 'SALES': router.replace('/sales'); break;
+          case 'ACCOUNTS': router.replace('/accounts/invoices'); break;
           default: router.replace('/machineries'); break;
         }
       } else {

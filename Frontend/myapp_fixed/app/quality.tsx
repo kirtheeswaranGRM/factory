@@ -13,8 +13,8 @@ import {
     TouchableOpacity,
     View
 } from 'react-native';
-
 import { SERVER_URL } from '../constants/ApiConfig';
+import { sendProductionSms } from '../services/smsService';
 
 export default function QAScreen() {
     const router = useRouter();
@@ -31,14 +31,18 @@ export default function QAScreen() {
     const [qcRemarks, setQcRemarks] = useState('');
 
     const fetchMachines = async () => {
+        if (modalVisible) return; // Optimization: Don't fetch while modal is open to avoid interrupting user input
         try {
             const res = await fetch(`${SERVER_URL}/machines`);
             const data = await res.json();
-            if (Array.isArray(data)) setMachines(data);
-            
-            if (selectedMachine) {
-                const updated = data.find((m: any) => (m.id || m.machine_id) === (selectedMachine.id || selectedMachine.machine_id));
-                if (updated) setSelectedMachine(updated);
+            if (Array.isArray(data)) {
+                setMachines(data);
+                
+                // Update selected machine details if modal is open
+                setSelectedMachine((prev: any) => {
+                    if (!prev) return null;
+                    return data.find((m: any) => (m.id || m.machine_id) === (prev.id || prev.machine_id)) || prev;
+                });
             }
         } catch (e) { 
             console.log("Network Error"); 
@@ -49,14 +53,14 @@ export default function QAScreen() {
 
     useEffect(() => {
         fetchMachines();
-        const interval = setInterval(fetchMachines, 3000); 
-        const timer = setInterval(() => setCurrentTime(new Date().toLocaleString()), 1000);
+        const interval = setInterval(fetchMachines, 5000); // Throttled to 5s
+        const timer = setInterval(() => setCurrentTime(new Date().toLocaleString()), 10000); // Clock update every 10s is enough
 
         return () => {
             clearInterval(interval);
             clearInterval(timer);
         };
-    }, [selectedMachine]);
+    }, []); // Only run once on mount
 
     const handleLogout = () => {
         Alert.alert("Logout", "Confirm exit?", [
@@ -88,7 +92,27 @@ export default function QAScreen() {
             });
 
             if (res.ok) {
-                Alert.alert("Success", "QC Inspection Saved");
+                Alert.alert(
+                    "Success", 
+                    "QC Inspection Saved. Open SMS to notify departments?",
+                    [
+                        { text: "No", style: "cancel" },
+                        { 
+                            text: "Yes, Open SMS", 
+                            onPress: () => {
+                                const smsMsg = `QC INSPECTION REPORT:
+Unit: ${selectedMachine?.id || selectedMachine?.machine_id}
+Mold: ${selectedMachine?.mold_type}
+Production: ${lastHourProd} PCS
+Avg Weight: ${avgWeight} GMS
+Rejections: ${rejectionPcs || '0'}
+Remarks: ${qcRemarks || 'None'}
+Status: Quality Checked`;
+                                sendProductionSms(smsMsg);
+                            }
+                        }
+                    ]
+                );
                 setModalVisible(false);
                 setLastHourProd(''); setAvgWeight(''); setRejectionPcs(''); setQcRemarks('');
             }
@@ -122,6 +146,9 @@ export default function QAScreen() {
             <FlatList
                 data={machines}
                 keyExtractor={(item, index) => (item?.id || item?.machine_id || index).toString()}
+                initialNumToRender={8}
+                maxToRenderPerBatch={5}
+                windowSize={5}
                 renderItem={({ item }: any) => (
                     <TouchableOpacity 
                         activeOpacity={0.8}

@@ -1,16 +1,62 @@
 import { useRouter } from 'expo-router';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, memo } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  FlatList,
   Platform,
-  ScrollView,
   StatusBar,
   StyleSheet,
   Text,
   TouchableOpacity,
   View
 } from 'react-native';
+
+// --- SUB-COMPONENT: MACHINE CARD (Memoized for performance) ---
+const MachineCard = memo(({ item, now, onPress }: any) => {
+  const mId = item?.id || item?.machine_id;
+  const mName = item?.machine_name ?? `Machine ${mId}`;
+  const mStatus = item?.status ?? "idle";
+  
+  const isRunning = String(mStatus).toLowerCase() === 'running';
+  const isPaused = String(mStatus).toLowerCase() === 'paused' || String(mStatus).toLowerCase() === 'power_cut';
+
+  const getDisplayCount = () => {
+    const base = item.accumulated_output || 0;
+    if (!isRunning || (!item.resume_time && !item.start_time)) return base;
+
+    const sessionTime = new Date(item.resume_time || item.start_time).getTime();
+    const elapsedSeconds = (now - sessionTime) / 1000;
+    const cycleTime = item.cycle_timing || 5; 
+    const cavity = item.cavity || 1;
+    const livePieces = Math.floor(elapsedSeconds / cycleTime) * cavity;
+    return base + livePieces;
+  };
+
+  return (
+    <TouchableOpacity 
+      style={[
+        styles.card, 
+        isRunning && styles.cardActive,
+        isPaused && styles.cardPaused
+      ]}
+      onPress={() => onPress(mId)}
+    >
+      <View style={styles.infoArea}>
+        <Text style={styles.unitTag}>UNIT {mId}</Text>
+        <Text style={styles.machineName}>{mName}</Text>
+        <Text style={styles.countTxt}>{getDisplayCount()} PCS</Text>
+      </View>
+
+      <View style={[
+        styles.badge, 
+        { backgroundColor: isRunning ? '#10B981' : isPaused ? '#F59E0B' : '#475569' }
+      ]}>
+        <Text style={styles.badgeText}>{String(mStatus).toUpperCase()}</Text>
+      </View>
+    </TouchableOpacity>
+  );
+});
 
 // Import your central API config
 import { SERVER_URL } from '../constants/ApiConfig';
@@ -45,8 +91,8 @@ export default function MachineryList() {
 
   useEffect(() => {
     syncData(); 
-    const interval = setInterval(syncData, 2000); 
-    const uiTicker = setInterval(() => setNow(Date.now()), 1000); // Smooth live update
+    const interval = setInterval(syncData, 3000); // Throttled to 3s for stability
+    const uiTicker = setInterval(() => setNow(Date.now()), 1000); 
     return () => {
       clearInterval(interval);
       clearInterval(uiTicker);
@@ -71,7 +117,7 @@ export default function MachineryList() {
         if (res.ok) {
           const data = await res.json();
           console.log("[DEBUG] Pause All success", data);
-          Alert.alert("Success", `Paused ${data.updatedCount || 0} machines`);
+          Alert.alert("Success", "Paused all machines");
           syncData();
         } else {
           const errBody = await res.json().catch(() => ({}));
@@ -114,7 +160,7 @@ export default function MachineryList() {
       if (res.ok) {
         const data = await res.json();
         console.log("[DEBUG] Resume All success", data);
-        Alert.alert("Success", `Resumed ${data.updatedCount || 0} machines`);
+        Alert.alert("Success", "Resumed all machines");
         syncData();
       } else {
         const errBody = await res.json().catch(() => ({}));
@@ -125,27 +171,6 @@ export default function MachineryList() {
       console.error("[DEBUG] Resume All network error", e);
       Alert.alert("Error", "Could not reach server"); 
     }
-  };
-
-  // --- HELPER: CALCULATE FROZEN VS LIVE COUNT ---
-  const getDisplayCount = (m) => {
-    const base = m.accumulated_output || 0;
-    const status = String(m.status).toLowerCase();
-
-    // If machine is NOT running or no session started: Show frozen base
-    // Use resume_time or start_time because it represents the last resume/start event
-    if (status !== 'running' || (!m.resume_time && !m.start_time)) {
-      return base;
-    }
-
-    // Calculate live session + base using the most recent start/resume time
-    const sessionTime = new Date(m.resume_time || m.start_time).getTime();
-    const elapsedSeconds = (now - sessionTime) / 1000;
-    const cycleTime = m.cycle_timing || 5; 
-    const cavity = m.cavity || 1;
-
-    const livePieces = Math.floor(elapsedSeconds / cycleTime) * cavity;
-    return base + livePieces;
   };
 
   if (loading) {
@@ -181,44 +206,21 @@ export default function MachineryList() {
         </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={{ padding: 15 }}>
-        {machines.map((m, index) => {
-          const mId = m?.id || m?.machine_id || (index + 1);
-          const mName = m?.machine_name ?? `Machine ${mId}`;
-          const mStatus = m?.status ?? "idle";
-          
-          const isRunning = String(mStatus).toLowerCase() === 'running';
-          const isPaused = String(mStatus).toLowerCase() === 'paused' || String(mStatus).toLowerCase() === 'power_cut';
-
-          return (
-            <TouchableOpacity 
-              key={mId.toString()} 
-              style={[
-                styles.card, 
-                isRunning && styles.cardActive,
-                isPaused && styles.cardPaused
-              ]}
-              onPress={() => router.push({ 
-                pathname: "/machinedetail", 
-                params: { id: mId } 
-              })}
-            >
-              <View style={styles.infoArea}>
-                <Text style={styles.unitTag}>UNIT {mId}</Text>
-                <Text style={styles.machineName}>{mName}</Text>
-                <Text style={styles.countTxt}>{getDisplayCount(m)} PCS</Text>
-              </View>
-
-              <View style={[
-                styles.badge, 
-                { backgroundColor: isRunning ? '#10B981' : isPaused ? '#F59E0B' : '#475569' }
-              ]}>
-                <Text style={styles.badgeText}>{String(mStatus).toUpperCase()}</Text>
-              </View>
-            </TouchableOpacity>
-          );
-        })}
-      </ScrollView>
+      <FlatList 
+        data={machines}
+        keyExtractor={(item, index) => (item?.id || item?.machine_id || index).toString()}
+        renderItem={({ item }) => (
+          <MachineCard 
+            item={item} 
+            now={now} 
+            onPress={(mId) => router.push({ pathname: "/machinedetail", params: { id: mId } })} 
+          />
+        )}
+        contentContainerStyle={{ padding: 15 }}
+        initialNumToRender={5}
+        maxToRenderPerBatch={5}
+        windowSize={5}
+      />
     </View>
   );
 }

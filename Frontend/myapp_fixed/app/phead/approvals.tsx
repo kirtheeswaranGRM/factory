@@ -17,6 +17,7 @@ import {
 } from 'react-native';
 import { SERVER_URL } from '../../constants/ApiConfig';
 import { fetchWithTimeout } from '../../utils/fetchTimeout';
+import { sendProductionSms } from '../../services/smsService';
 
 interface ProductionLog {
     log_id: number;
@@ -90,10 +91,37 @@ export default function ApprovalsScreen() {
             }, 8000);
             
             if (res.ok) {
+                const logData = reports.find(r => r.log_id === selectedLog);
+                const machineName = logData?.machine_display_name || 'Unknown Unit';
+                const prodName = logData?.product_name || 'Unknown Product';
+                
                 setModalVisible(false);
                 resetForm();
                 fetchReports();
-                Alert.alert("Success", `Log has been ${actionType}`);
+                
+                Alert.alert(
+                    "Success", 
+                    `Log has been ${actionType}. Open SMS to notify departments?`,
+                    [
+                        { text: "No", style: "cancel" },
+                        { 
+                            text: "Yes, Open SMS", 
+                            onPress: () => {
+                                const smsMsg = `APPROVAL UPDATE:
+Status: ${actionType.toUpperCase()}
+Log ID: #${selectedLog}
+Machine: ${machineName}
+Product: ${prodName}
+Output: ${logData?.total_output} PCS
+Shift: ${logData?.shift}
+${actionType === 'approved' ? 'Operator: ' + inputText : 'Reason: ' + inputText}
+Time: ${new Date().toLocaleTimeString()}
+Notified by: Production Head`;
+                                sendProductionSms(smsMsg);
+                            }
+                        }
+                    ]
+                );
             }
         } catch (e) {
             Alert.alert("Error", "Failed to save to database");
