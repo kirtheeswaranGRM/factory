@@ -11,8 +11,10 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
+    "bcryptjs": "^3.0.3",
     "body-parser": "^2.2.2",
     "cors": "^2.8.5",
+    "expo-server-sdk": "^6.0.0",
     "express": "^5.2.1",
     "pdfkit": "^0.17.2",
     "pg": "^8.16.3"

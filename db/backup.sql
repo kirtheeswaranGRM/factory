@@ -154,7 +154,9 @@ CREATE TABLE public.hourly_logs (
     mould_check boolean DEFAULT false,
     machine_check boolean DEFAULT false,
     remarks text,
-    "timestamp" timestamp with time zone DEFAULT now()
+    "timestamp" timestamp with time zone DEFAULT now(),
+    operator_id character varying(50),
+    hour_range character varying(50)
 );
 
 

@@ -1,0 +1,102 @@
+================================================================================
+                    SALES MODULE INSTALLATION & MIGRATION GUIDE
+================================================================================
+
+This document contains the complete procedure to move the Sales module to your 
+other system. Follow these steps exactly to ensure everything works.
+
+--------------------------------------------------------------------------------
+STEP 1: COPY FOLDERS AND FILES
+--------------------------------------------------------------------------------
+Copy the following files/folders from this project to the same location in 
+your other system:
+
+BACKEND FILES:
+- backend/sales/routes.js
+- backend/sales/controllers.js
+
+FRONTEND FILES:
+- Frontend/myapp_fixed/components/SalesFooter.tsx
+- Frontend/myapp_fixed/app/sales/index.tsx
+- Frontend/myapp_fixed/app/sales/customers.tsx
+- Frontend/myapp_fixed/app/sales/invoice.tsx
+- Frontend/myapp_fixed/app/sales/invoice_list.tsx
+- Frontend/myapp_fixed/app/sales/approvals.tsx
+
+--------------------------------------------------------------------------------
+STEP 2: UPDATE BACKEND CONFIGURATION
+--------------------------------------------------------------------------------
+Open 'backend/server.js' in your other system and apply these changes:
+
+1. Add the sales router import at the top:
+   const salesRouter = require('./sales/routes');
+
+2. Mount the sales routes before the main routes:
+   app.use('/sales', salesRouter);
+   app.use('/', routes);
+
+--------------------------------------------------------------------------------
+STEP 3: UPDATE FRONTEND LOGIN
+--------------------------------------------------------------------------------
+Open 'Frontend/myapp_fixed/app/login.tsx' and apply these changes:
+
+1. Locate the "departments" array and add 'Sales':
+   const departments = [
+     ...,
+     { id: 'SALES', label: 'Sales' }
+   ];
+
+2. Locate the "handleLogin" function and add the navigation case:
+   case 'SALES':
+     router.replace('/sales');
+     break;
+
+--------------------------------------------------------------------------------
+STEP 4: DATABASE SETUP (SQL)
+--------------------------------------------------------------------------------
+Run these commands in your PostgreSQL (pgAdmin) on the new system:
+
+-- 1. Create Customers Table
+CREATE TABLE sales_customers (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    category CHAR(1),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 2. Create Invoices Table
+CREATE TABLE sales_invoices (
+    id SERIAL PRIMARY KEY,
+    customer_id INTEGER,
+    customer_name TEXT,
+    category CHAR(1),
+    total_amount NUMERIC(12, 2),
+    invoice_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 3. Create Invoice Items Table
+CREATE TABLE sales_invoice_items (
+    id SERIAL PRIMARY KEY,
+    invoice_id INTEGER REFERENCES sales_invoices(id) ON DELETE CASCADE,
+    product_id INTEGER,
+    product_name TEXT,
+    quantity INTEGER,
+    price_per_unit NUMERIC(10, 2),
+    line_total NUMERIC(12, 2)
+);
+
+-- 4. Create Sales User Account
+INSERT INTO users (username, password, role) 
+VALUES ('sales@factory.com', 'sales123', 'SALES');
+
+--------------------------------------------------------------------------------
+STEP 5: VERIFICATION
+--------------------------------------------------------------------------------
+1. Restart your backend: 'node server.js'
+2. Start your frontend: 'npm start'
+3. Login using: sales@factory.com / sales123
+4. Navigate to 'Invoice' and click 'NEW' to test the full billing flow.
+
+================================================================================
+GUIDE END
+================================================================================

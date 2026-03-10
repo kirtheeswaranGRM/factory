@@ -2,6 +2,9 @@ const express = require('express');
 const cors = require('cors');
 const config = require('./apiconfig');
 const routes = require('./routes');
+const bcrypt = require('bcryptjs');
+const salesRouter = require('./sales/routes');
+const accountsRouter = require('../accounts/backend/routes');
 const downreports = require('./downreports');
 
 // 1. Make sure this filename matches exactly!
@@ -14,7 +17,13 @@ app.use(express.json());
 // 2. Separate Inventory API
 app.get('/head/inventory', inventorycontroller);
 
-// 3. Your main routes
+// 3. Sales Routes
+app.use('/sales', salesRouter);
+
+// 3.1 Accounts Routes
+app.use('/accounts', accountsRouter(express, bcrypt));
+
+// 4. Your main routes
 app.use('/', routes);
 
 // This URL MUST match what your frontend 'handleDownload' creates

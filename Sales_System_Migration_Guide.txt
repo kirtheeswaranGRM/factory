@@ -1,0 +1,92 @@
+================================================================================
+                    SALES SYSTEM MIGRATION GUIDE
+================================================================================
+
+This document provides the full procedure to move the Sales module from this 
+project to another system.
+
+--------------------------------------------------------------------------------
+PART 1: NEW FOLDERS AND FILES TO COPY
+--------------------------------------------------------------------------------
+Copy these files from the current project to the same paths in the new system:
+
+BACKEND:
+- backend/sales/routes.js
+- backend/sales/controllers.js
+
+FRONTEND:
+- Frontend/myapp_fixed/components/SalesFooter.tsx
+- Frontend/myapp_fixed/app/sales/index.tsx
+- Frontend/myapp_fixed/app/sales/customers.tsx
+- Frontend/myapp_fixed/app/sales/invoice.tsx
+- Frontend/myapp_fixed/app/sales/approvals.tsx
+
+--------------------------------------------------------------------------------
+PART 2: FILES TO MANUALLY UPDATE (CODE CHANGES)
+--------------------------------------------------------------------------------
+
+1. FILE: backend/server.js
+Add this line before app.use('/', routes);
+---------------------------------------------------------
+app.use('/sales', routes); // Ensures /sales endpoints are handled
+---------------------------------------------------------
+
+2. FILE: backend/routes.js
+Copy and paste the entire "// SALES ROUTES" section provided in the previous 
+message into this file. This contains the logic for products, customers, 
+and invoices.
+
+3. FILE: Frontend/myapp_fixed/app/login.tsx
+- Add { id: 'SALES', label: 'Sales' } to the "departments" array.
+- Add "case 'SALES': router.replace('/sales'); break;" to the handleLogin function.
+
+--------------------------------------------------------------------------------
+PART 3: DATABASE (SQL COMMANDS)
+--------------------------------------------------------------------------------
+Run these commands in your PostgreSQL (pgAdmin) on the new system:
+
+-- Create Customers Table
+CREATE TABLE sales_customers (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    category CHAR(1),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Create Invoices Table
+CREATE TABLE sales_invoices (
+    id SERIAL PRIMARY KEY,
+    customer_id INTEGER,
+    customer_name TEXT,
+    category CHAR(1),
+    total_amount NUMERIC(12, 2),
+    invoice_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Create Invoice Items Table
+CREATE TABLE sales_invoice_items (
+    id SERIAL PRIMARY KEY,
+    invoice_id INTEGER REFERENCES sales_invoices(id) ON DELETE CASCADE,
+    product_id INTEGER,
+    product_name TEXT,
+    quantity INTEGER,
+    price_per_unit NUMERIC(10, 2),
+    line_total NUMERIC(12, 2)
+);
+
+-- Add Sales User
+INSERT INTO users (username, password, role) 
+VALUES ('sales@factory.com', 'sales123', 'SALES');
+
+--------------------------------------------------------------------------------
+PART 4: VERIFICATION PROCEDURE
+--------------------------------------------------------------------------------
+1. Restart the Backend: Run 'node server.js'.
+2. Start Expo: Run 'npm start' in the Frontend folder.
+3. Test Login: Use sales@factory.com / sales123.
+4. Verify Inventory: Check if the table shows your products.
+5. Create Invoice: Add a customer, then generate and download an invoice PDF.
+
+================================================================================
+END OF GUIDE
+================================================================================
