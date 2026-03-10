@@ -12,7 +12,7 @@
     },
     "android": {
       "package": "com.factory.myapplication",
-      "edgeToEdgeEnabled": true
+      "versionCode": 1
     },
     "web": {
       "output": "static"
